@@ -428,6 +428,21 @@ def find_original_download(job_dir):
     return output_path
 
 
+def get_ytdlp_subprocess_env():
+    """Return an environment safe for a standalone yt-dlp binary.
+
+    AppImage sets Python and dynamic-library variables for its bundled Python.
+    Those variables must not leak into the separately downloaded yt-dlp binary:
+    it is a self-contained executable and can otherwise behave differently from
+    the same yt-dlp command run in the user's terminal.
+    """
+    env = os.environ.copy()
+    if DESKTOP_MODE:
+        for variable in ("PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH", "SSL_CERT_FILE"):
+            env.pop(variable, None)
+    return env
+
+
 def download_youtube_with_binary(binary_path, url, job_dir):
     output_template = os.path.join(job_dir, "original.%(ext)s")
     ffmpeg_path = shutil.which("ffmpeg")
@@ -438,6 +453,9 @@ def download_youtube_with_binary(binary_path, url, job_dir):
         "--no-playlist",
         "--socket-timeout", "30",
         "--no-warnings",
+        # yt-dlp treats --print as a simulation unless this is explicit.
+        # We need the title *and* the converted audio file.
+        "--no-simulate",
         "--print", "title",
         "-f", "bestaudio/best",
         "-x",
@@ -448,7 +466,14 @@ def download_youtube_with_binary(binary_path, url, job_dir):
     if ffmpeg_path:
         cmd.extend(["--ffmpeg-location", ffmpeg_path])
     cmd.append(url)
-    result = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=300)
+    result = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=300,
+        env=get_ytdlp_subprocess_env(),
+    )
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()
         raise RuntimeError(detail[:300] or "yt-dlp no pudo descargar el video")
@@ -924,8 +949,18 @@ def download_from_url(url, job_dir, job_id):
             try:
                 emit(job_id, "progress", "Preparando motor de YouTube...", 3)
                 return download_youtube_with_binary(ytdlp_binary, url, job_dir)
-            except Exception:
-                pass
+            except (FileNotFoundError, PermissionError):
+                # Only fall back when the downloaded executable cannot start.
+                # A yt-dlp download error must be reported as-is; silently
+                # retrying with the bundled library hides the useful detail.
+                emit(job_id, "progress", "El motor actualizado no se pudo iniciar; usando el incluido...", 3)
+            except subprocess.TimeoutExpired:
+                raise RuntimeError("El motor de YouTube actualizado tardo demasiado y fue cancelado.")
+            except Exception as e:
+                version = get_ytdlp_binary_version(ytdlp_binary) or "desconocida"
+                raise RuntimeError(
+                    f"El motor actualizado de YouTube ({version}) fallo: {str(e)[:300]}"
+                )
 
         output_path = os.path.join(job_dir, "original.mp3")
         ydl_opts = {
