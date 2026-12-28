@@ -113,8 +113,43 @@ cat > "${APPDIR}/transcrivoz.svg" << 'SVG'
 </svg>
 SVG
 
-# .DirIcon symlink
-ln -sf transcrivoz.svg "${APPDIR}/.DirIcon"
+# PNG icon for .DirIcon (appimagetool requires PNG instead of SVG)
+"${APPDIR}/opt/python${PYTHON_VERSION}/bin/python${PYTHON_VERSION}" - "${APPDIR}/transcrivoz.png" << 'PY'
+import sys, struct, zlib, math
+W, H = 256, 256
+rows = []
+for y in range(H):
+    row = bytearray([0])
+    for x in range(W):
+        sx, sy = x / 2.0, y / 2.0
+        dx = max(20 - sx, 0, sx - 108)
+        dy = max(20 - sy, 0, sy - 108)
+        if dx * dx + dy * dy > 400:
+            row.extend((0, 0, 0, 0))
+            continue
+        r, g, b, a = 0x1a, 0x1a, 0x2e, 255
+        cy_cap = min(max(sy, 40.0), 64.0)
+        if (sx - 64.0) ** 2 + (sy - cy_cap) ** 2 <= 36.0:
+            r, g, b = 0x00, 0x78, 0xd4
+        if 20.0 <= math.hypot(sx - 64.0, sy - 52.0) <= 24.0:
+            r, g, b = 0x50, 0xe6, 0xff
+        cy_v = min(max(sy, 78.0), 96.0)
+        if (sx - 64.0) ** 2 + (sy - cy_v) ** 2 <= 4.0:
+            r, g, b = 0x50, 0xe6, 0xff
+        cx_h = min(max(sx, 48.0), 80.0)
+        if (sx - cx_h) ** 2 + (sy - 96.0) ** 2 <= 4.0:
+            r, g, b = 0x50, 0xe6, 0xff
+        row.extend((r, g, b, a))
+    rows.append(bytes(row))
+def chunk(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b"")
+open(sys.argv[1], "wb").write(png)
+PY
+
+# .DirIcon symlink and world-readable permissions required by appimagetool
+ln -sf transcrivoz.png "${APPDIR}/.DirIcon"
+chmod -R a+rX "${APPDIR}"
 
 # Build AppImage
 echo "=== Packaging AppImage ==="
