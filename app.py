@@ -443,9 +443,29 @@ def get_ytdlp_subprocess_env():
     return env
 
 
+def get_ytdlp_js_runtime():
+    """Detect an installed JavaScript runtime for yt-dlp EJS challenges.
+
+    yt-dlp only enables Deno by default; Node and QuickJS require an explicit
+    --js-runtimes flag. Bun is skipped because yt-dlp deprecated it.
+    """
+    deno_name = "deno.exe" if os.name == "nt" else "deno"
+    deno_home_bin = Path.home() / ".deno" / "bin" / deno_name
+    candidates = (
+        ("deno", shutil.which("deno") or (str(deno_home_bin) if deno_home_bin.exists() else None)),
+        ("node", shutil.which("node")),
+        ("quickjs", shutil.which("qjs")),
+    )
+    for runtime_name, runtime_path in candidates:
+        if runtime_path:
+            return runtime_name, runtime_path
+    return None, None
+
+
 def download_youtube_with_binary(binary_path, url, job_dir):
     output_template = os.path.join(job_dir, "original.%(ext)s")
     ffmpeg_path = shutil.which("ffmpeg")
+    js_runtime, js_runtime_path = get_ytdlp_js_runtime()
     cmd = [
         binary_path,
         "--quiet",
@@ -463,6 +483,8 @@ def download_youtube_with_binary(binary_path, url, job_dir):
         "--audio-quality", "32K",
         "-o", output_template,
     ]
+    if js_runtime and js_runtime_path:
+        cmd.extend(["--js-runtimes", f"{js_runtime}:{js_runtime_path}"])
     if ffmpeg_path:
         cmd.extend(["--ffmpeg-location", ffmpeg_path])
     cmd.append(url)
@@ -857,6 +879,7 @@ def download_engine_status():
     bundled_version = get_bundled_ytdlp_version()
     external_path = str(YTDLP_USER_BIN) if YTDLP_USER_BIN.exists() else ""
     external_version = get_ytdlp_binary_version(external_path) if external_path else ""
+    js_runtime, _ = get_ytdlp_js_runtime()
     return jsonify({
         "bundled_version": bundled_version,
         "external_version": external_version,
@@ -866,6 +889,7 @@ def download_engine_status():
         "using_external": bool(binary),
         "selected_version": external_version if binary else bundled_version,
         "selected_source": "actualizado" if binary else "incluido",
+        "js_runtime": js_runtime or "",
     })
 
 
@@ -957,9 +981,20 @@ def download_from_url(url, job_dir, job_id):
             except subprocess.TimeoutExpired:
                 raise RuntimeError("El motor de YouTube actualizado tardo demasiado y fue cancelado.")
             except Exception as e:
+                error_str = str(e)
+                if "Sign in" in error_str or "not a bot" in error_str.lower() or "cookies" in error_str.lower():
+                    raise RuntimeError(
+                        "YouTube bloqueo la descarga (detecto un bot). "
+                        "Descarga el video desde tu navegador y subilo desde la pestaña Archivo."
+                    )
+                if "HTTP Error 403" in error_str and not get_ytdlp_js_runtime()[0]:
+                    raise RuntimeError(
+                        "YouTube rechazo la descarga (HTTP 403) y no se detecto Deno ni Node.js para resolver desafios JS. "
+                        "Instala nodejs o deno en el sistema, o subi el archivo desde la pestaña Archivo."
+                    )
                 version = get_ytdlp_binary_version(ytdlp_binary) or "desconocida"
                 raise RuntimeError(
-                    f"El motor actualizado de YouTube ({version}) fallo: {str(e)[:300]}"
+                    f"El motor actualizado de YouTube ({version}) fallo: {error_str[:300]}"
                 )
 
         output_path = os.path.join(job_dir, "original.mp3")
@@ -976,16 +1011,24 @@ def download_from_url(url, job_dir, job_id):
             "noprogress": True,
             "socket_timeout": 30,
         }
+        js_runtime, js_runtime_path = get_ytdlp_js_runtime()
+        if js_runtime and js_runtime_path:
+            ydl_opts["js_runtimes"] = {js_runtime: {"path": js_runtime_path}}
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=True)
                 title = info.get("title", "youtube_audio")
         except Exception as e:
             error_str = str(e)
-            if "Sign in" in error_str or "bot" in error_str or "cookies" in error_str.lower():
+            if "Sign in" in error_str or "not a bot" in error_str.lower() or "cookies" in error_str.lower():
                 raise RuntimeError(
                     "YouTube bloqueo la descarga (detecto un bot). "
                     "Descarga el video desde tu navegador y subilo desde la pestaña Archivo."
+                )
+            if "HTTP Error 403" in error_str and not js_runtime:
+                raise RuntimeError(
+                    "YouTube rechazo la descarga (HTTP 403) y no se detecto Deno ni Node.js para resolver desafios JS. "
+                    "Instala nodejs o deno en el sistema, o subi el archivo desde la pestaña Archivo."
                 )
             if "Unsupported URL" in error_str or "Unable to extract" in error_str or "nsig" in error_str or "js" in error_str.lower():
                 raise RuntimeError(
