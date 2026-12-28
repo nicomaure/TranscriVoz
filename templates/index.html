@@ -1380,14 +1380,23 @@
             });
         }
 
+        function triggerDownload(url) {
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = '';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+        }
+
         function downloadResult() {
             if (!currentJobId) return;
-            window.location.href = BASE + '/download/' + currentJobId;
+            triggerDownload(BASE + '/download/' + currentJobId);
         }
 
         function downloadAudio() {
             if (!currentJobId) return;
-            window.location.href = BASE + '/download-audio/' + currentJobId;
+            triggerDownload(BASE + '/download-audio/' + currentJobId);
         }
 
         function openHelp() {

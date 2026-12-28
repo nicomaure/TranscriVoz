@@ -14,6 +14,7 @@ import tempfile
 import platform
 import urllib.request
 import math
+import io
 from pathlib import Path
 from functools import wraps
 from urllib.parse import urlparse
@@ -1195,6 +1196,13 @@ def stream(job_id):
     )
 
 
+def sanitize_download_basename(filename):
+    base = filename.rsplit(".", 1)[0] if "." in filename else filename
+    base = re.sub(r'[\x00-\x1f<>:"/\\|?*]+', " ", base)
+    base = re.sub(r"\s+", " ", base).strip(" .")
+    return base[:120] or "audio"
+
+
 @app.route("/download/<job_id>")
 @require_auth
 def download(job_id):
@@ -1204,16 +1212,26 @@ def download(job_id):
     if not job.get("result"):
         return jsonify({"error": "Transcripcion no disponible"}), 404
 
-    filename = job.get("filename", "audio")
-    base_name = filename.rsplit(".", 1)[0] if "." in filename else filename
+    base_name = sanitize_download_basename(job.get("filename", "audio"))
     download_name = f"{base_name}_transcripcion.txt"
 
-    return Response(
-        job["result"],
-        mimetype="text/plain",
-        headers={
-            "Content-Disposition": f'attachment; filename="{download_name}"'
-        }
+    job_dir = job.get("job_dir", "")
+    if job_dir and os.path.isdir(job_dir):
+        txt_path = os.path.join(job_dir, "transcripcion.txt")
+        with open(txt_path, "w", encoding="utf-8") as f:
+            f.write(job["result"])
+        return send_file(
+            txt_path,
+            mimetype="text/plain; charset=utf-8",
+            as_attachment=True,
+            download_name=download_name,
+        )
+
+    return send_file(
+        io.BytesIO(job["result"].encode("utf-8")),
+        mimetype="text/plain; charset=utf-8",
+        as_attachment=True,
+        download_name=download_name,
     )
 
 
@@ -1230,8 +1248,7 @@ def download_audio(job_id):
     if not os.path.exists(mp3_path):
         return jsonify({"error": "Audio no disponible"}), 404
 
-    filename = job.get("filename", "audio")
-    base_name = filename.rsplit(".", 1)[0] if "." in filename else filename
+    base_name = sanitize_download_basename(job.get("filename", "audio"))
     download_name = f"{base_name}.mp3"
 
     return send_file(mp3_path, as_attachment=True, download_name=download_name)
